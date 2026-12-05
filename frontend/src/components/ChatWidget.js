@@ -2,24 +2,30 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import {
+  AlertCircle,
   GraduationCap,
   MessageCircle,
+  RefreshCw,
   RotateCcw,
   Send,
   Sparkles,
   X,
 } from 'lucide-react';
+import { getStoredAccessToken } from '../services/api';
 
 const rawApiUrl = (process.env.REACT_APP_API_URL || '').trim().replace(/\/+$/, '');
 const API_BASE_URL = rawApiUrl.endsWith('/api')
   ? rawApiUrl.slice(0, -4)
   : rawApiUrl;
 
+const SESSION_STORAGE_KEY = 'abrovia_chat_messages_v1';
+
 const STARTER_CHIPS = [
-  'Best countries for CS & Data Science',
-  'Scholarship eligibility',
-  'IELTS/TOEFL requirements',
-  'Upcoming intake deadlines',
+  "Find Master's programs",
+  'Explore scholarships',
+  'Compare universities',
+  'Check IELTS requirements',
+  'Find affordable universities',
 ];
 
 function formatTime(date) {
@@ -33,19 +39,37 @@ function createInitialMessage() {
   return {
     id: `welcome-${Date.now()}`,
     role: 'model',
-    text: "Welcome to **Abrovia AI**! I'm your Study Abroad Advisor. Ask me about destinations, universities, tuition costs, intake deadlines, English test requirements, or scholarships—or pick a quick prompt below.",
+    text: "Welcome to **Abrovia AI**! I'm your Study Abroad Advisor. Ask me about destinations, universities, tuition costs, intake deadlines, English test requirements, or scholarships—or Pick a quick prompt below. ",
     timestamp: Date.now(),
     isWelcome: true,
   };
 }
 
+function loadSessionMessages() {
+  try {
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return [createInitialMessage()];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return [createInitialMessage()];
+}
+
 const markdownComponents = {
-  p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>,
+  p: ({ children }) => <p className="mb-2.5 last:mb-0 leading-relaxed">{children}</p>,
   strong: ({ children }) => (
     <strong className="font-semibold text-slate-900 dark:text-white">{children}</strong>
   ),
-  ul: ({ children }) => <ul className="mb-2 last:mb-0 list-disc pl-4 space-y-1">{children}</ul>,
-  ol: ({ children }) => <ol className="mb-2 last:mb-0 list-decimal pl-4 space-y-1">{children}</ol>,
+  ul: ({ children }) => (
+    <ul className="mb-2.5 last:mb-0 list-disc pl-4 space-y-1">{children}</ul>
+  ),
+  ol: ({ children }) => (
+    <ol className="mb-2.5 last:mb-0 list-decimal pl-4 space-y-2">{children}</ol>
+  ),
   li: ({ children }) => <li className="leading-relaxed">{children}</li>,
   a: ({ href, children }) => {
     if (href && href.startsWith('/')) {
@@ -79,13 +103,22 @@ const markdownComponents = {
 export default function ChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [hasUnread, setHasUnread] = useState(true);
-  const [messages, setMessages] = useState(() => [createInitialMessage()]);
+  const [messages, setMessages] = useState(() => loadSessionMessages());
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [failedError, setFailedError] = useState(null);
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const isOpenRef = useRef(isOpen);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(messages));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [messages]);
 
   useEffect(() => {
     isOpenRef.current = isOpen;
@@ -103,7 +136,69 @@ export default function ChatWidget() {
     if (isOpen) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, isLoading, isOpen]);
+  }, [messages, isLoading, failedError, isOpen]);
+
+  const requestAdvisorReply = async (conversationHistory) => {
+    setIsLoading(true);
+    setFailedError(null);
+
+    const apiMessages = conversationHistory
+      .filter((m) => !m.isWelcome)
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    const headers = { 'Content-Type': 'application/json' };
+    const token = getStoredAccessToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ messages: apiMessages }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          data.reply ||
+          data.error ||
+          'Something went wrong while contacting Abrovia AI. Please try again.'
+        );
+      }
+
+      const replyText =
+        data.reply ||
+        'Abrovia AI returned an empty response. Please click Retry to try again.';
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `model-${Date.now()}`,
+          role: 'model',
+          text: replyText,
+          timestamp: Date.now(),
+        },
+      ]);
+    } catch (err) {
+      const fallbackText =
+        err?.message && !err.message.includes('Failed to fetch')
+          ? err.message
+          : 'Unable to reach Abrovia AI right now. Please check your connection and try again.';
+
+      setFailedError(fallbackText);
+    } finally {
+      setIsLoading(false);
+      if (!isOpenRef.current) {
+        setHasUnread(true);
+      }
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 50);
+    }
+  };
 
   const sendMessage = async (rawText) => {
     const trimmed = rawText.trim();
@@ -119,67 +214,12 @@ export default function ChatWidget() {
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
     setInput('');
-    setIsLoading(true);
+    await requestAdvisorReply(nextMessages);
+  };
 
-    const apiMessages = nextMessages
-      .filter((m) => !m.isWelcome)
-      .map((m) => ({ role: m.role, text: m.text }));
-
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: apiMessages }),
-      });
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(
-          data.reply ||
-            data.error ||
-            'Sorry, something went wrong. Please email support@abrovia.com for help.'
-        );
-      }
-
-      const replyText =
-        data.reply ||
-        'I did not receive a complete response. Please try again or email **support@abrovia.com**.';
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `model-${Date.now()}`,
-          role: 'model',
-          text: replyText,
-          timestamp: Date.now(),
-        },
-      ]);
-    } catch (err) {
-      const fallbackText =
-        err?.message && !err.message.includes('Failed to fetch')
-          ? err.message
-          : 'Unable to reach Abrovia AI right now. Please check that the backend is running or email **support@abrovia.com**.';
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `error-${Date.now()}`,
-          role: 'model',
-          text: fallbackText,
-          timestamp: Date.now(),
-          isError: true,
-        },
-      ]);
-    } finally {
-      setIsLoading(false);
-      if (!isOpenRef.current) {
-        setHasUnread(true);
-      }
-      setTimeout(() => {
-        inputRef.current?.focus();
-      }, 50);
-    }
+  const handleRetry = () => {
+    if (isLoading) return;
+    requestAdvisorReply(messages);
   };
 
   const handleFormSubmit = (e) => {
@@ -196,12 +236,18 @@ export default function ChatWidget() {
 
   const handleReset = () => {
     if (isLoading) return;
+    try {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage clear errors
+    }
+    setFailedError(null);
     setMessages([createInitialMessage()]);
     setInput('');
     inputRef.current?.focus();
   };
 
-  const showStarterChips = messages.length === 1 && !isLoading;
+  const showStarterChips = messages.length === 1 && !isLoading && !failedError;
 
   return (
     <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 flex flex-col items-end">
@@ -209,11 +255,10 @@ export default function ChatWidget() {
       <section
         aria-label="Abrovia AI Study Abroad Advisor"
         aria-hidden={!isOpen}
-        className={`fixed inset-x-3 bottom-20 top-4 sm:inset-auto sm:bottom-24 sm:right-6 sm:w-[400px] sm:h-[600px] sm:max-h-[calc(100vh-8rem)] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl shadow-slate-900/20 dark:shadow-black/60 overflow-hidden transition-all duration-300 ease-out origin-bottom-right ${
-          isOpen
-            ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
-            : 'opacity-0 translate-y-4 scale-95 pointer-events-none'
-        }`}
+        className={`fixed inset-x-3 bottom-20 top-4 sm:inset-auto sm:bottom-24 sm:right-6 sm:w-[420px] sm:h-[620px] sm:max-h-[calc(100vh-8rem)] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl shadow-slate-900/20 dark:shadow-black/60 overflow-hidden transition-all duration-300 ease-out origin-bottom-right ${isOpen
+          ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
+          : 'opacity-0 translate-y-4 scale-95 pointer-events-none'
+          }`}
       >
         {/* Header */}
         <header className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-slate-200 dark:border-slate-700/80 bg-gradient-to-r from-primary-600 to-primary-700 text-white shrink-0">
@@ -261,7 +306,7 @@ export default function ChatWidget() {
         </header>
 
         {/* Scrollable Message List */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 chat-scrollbar bg-slate-50/70 dark:bg-slate-900/50">
+        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5 chat-scrollbar bg-slate-50/70 dark:bg-slate-900/50">
           {messages.map((msg) => {
             const isUser = msg.role === 'user';
             return (
@@ -270,13 +315,10 @@ export default function ChatWidget() {
                 className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm shadow-sm ${
-                    isUser
-                      ? 'bg-primary-600 text-white rounded-br-sm shadow-primary-600/20'
-                      : msg.isError
-                      ? 'bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-500/30 text-red-800 dark:text-red-100 rounded-bl-sm'
-                      : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-bl-sm'
-                  }`}
+                  className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm shadow-sm ${isUser
+                    ? 'bg-primary-600 text-white rounded-br-sm shadow-primary-600/20'
+                    : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-bl-sm'
+                    }`}
                 >
                   {isUser ? (
                     <p className="whitespace-pre-wrap break-words leading-relaxed">
@@ -290,7 +332,7 @@ export default function ChatWidget() {
                     </div>
                   )}
                 </div>
-                <span className="mt-1 px-1 text-[11px] text-slate-400 dark:text-slate-500">
+                <span className="mt-1.5 px-1 text-[11px] text-slate-400 dark:text-slate-500">
                   {formatTime(msg.timestamp)}
                 </span>
               </div>
@@ -300,8 +342,8 @@ export default function ChatWidget() {
           {/* Starter Quick-Reply Chips on Fresh Chat */}
           {showStarterChips && (
             <div className="pt-1">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2 px-0.5">
-                Suggested topics
+              <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2.5 px-0.5">
+                Quick prompts
               </p>
               <div className="flex flex-wrap gap-2">
                 {STARTER_CHIPS.map((chip) => (
@@ -309,7 +351,7 @@ export default function ChatWidget() {
                     key={chip}
                     type="button"
                     onClick={() => sendMessage(chip)}
-                    className="rounded-full border border-primary-200 dark:border-primary-700/60 bg-primary-50 dark:bg-primary-900/30 px-3 py-1.5 text-xs font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-600 hover:text-white dark:hover:bg-primary-600 dark:hover:text-white hover:border-primary-600 transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-primary-500/60"
+                    className="rounded-full border border-primary-200 dark:border-primary-700/60 bg-primary-50 dark:bg-primary-900/30 px-3 py-1.5 text-xs font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-600 hover:text-white dark:hover:bg-primary-600 dark:hover:text-white hover:border-primary-600 transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary-500/60"
                   >
                     {chip}
                   </button>
@@ -323,12 +365,44 @@ export default function ChatWidget() {
             <div
               className="flex flex-col items-start"
               aria-live="polite"
-              aria-label="Abrovia AI is typing"
+              aria-label="Abrovia AI is generating a response"
             >
-              <div className="rounded-2xl rounded-bl-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-3 flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-slate-400 animate-typing-dot-1" />
-                <span className="h-2 w-2 rounded-full bg-slate-400 animate-typing-dot-2" />
-                <span className="h-2 w-2 rounded-full bg-slate-400 animate-typing-dot-3" />
+              <div className="rounded-2xl rounded-bl-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-3 flex items-center gap-2.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-primary-500 animate-typing-dot-1" />
+                  <span className="h-2 w-2 rounded-full bg-primary-500 animate-typing-dot-2" />
+                  <span className="h-2 w-2 rounded-full bg-primary-500 animate-typing-dot-3" />
+                </div>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Checking Abrovia catalog…
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Friendly Error Banner with Non-Duplicating Retry */}
+          {failedError && !isLoading && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-800 dark:text-red-100 shadow-sm"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs sm:text-sm leading-relaxed">
+                    <ReactMarkdown components={markdownComponents}>
+                      {failedError}
+                    </ReactMarkdown>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRetry}
+                    className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-red-500"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -354,7 +428,7 @@ export default function ChatWidget() {
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={
-                isLoading ? 'Abrovia AI is thinking…' : 'Ask about universities, scholarships, visas…'
+                isLoading ? 'Abrovia AI is responding…' : 'Ask about programs, IELTS, scholarships…'
               }
               className="flex-1 max-h-28 resize-none bg-transparent py-1 text-sm text-slate-800 dark:text-white placeholder-slate-400 focus:outline-none disabled:opacity-60"
             />
@@ -390,15 +464,13 @@ export default function ChatWidget() {
 
         <span className="relative h-6 w-6">
           <MessageCircle
-            className={`absolute inset-0 h-6 w-6 transition-all duration-200 ${
-              isOpen ? 'opacity-0 rotate-90 scale-75' : 'opacity-100 rotate-0 scale-100'
-            }`}
+            className={`absolute inset-0 h-6 w-6 transition-all duration-200 ${isOpen ? 'opacity-0 rotate-90 scale-75' : 'opacity-100 rotate-0 scale-100'
+              }`}
             aria-hidden="true"
           />
           <X
-            className={`absolute inset-0 h-6 w-6 transition-all duration-200 ${
-              isOpen ? 'opacity-100 rotate-0 scale-100' : 'opacity-0 -rotate-90 scale-75'
-            }`}
+            className={`absolute inset-0 h-6 w-6 transition-all duration-200 ${isOpen ? 'opacity-100 rotate-0 scale-100' : 'opacity-0 -rotate-90 scale-75'
+              }`}
             aria-hidden="true"
           />
         </span>
