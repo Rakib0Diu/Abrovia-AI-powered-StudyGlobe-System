@@ -10,22 +10,30 @@ const intakesRoutes = require('./routes/intakes');
 const languageRequirementsRoutes = require('./routes/languageRequirements');
 const scholarshipsRoutes = require('./routes/scholarships');
 const adminRoutes = require('./routes/admin');
+const chatRoutes = require('./routes/chat');
 
 const app = express();
 
-const allowedOrigins = ['http://localhost:3000', process.env.CLIENT_URL].filter(Boolean);
+const allowedOrigins = [
+  'http://localhost:3000',
+  process.env.FRONTEND_URL,
+  process.env.CLIENT_URL,
+]
+  .filter(Boolean)
+  .map((origin) => origin.replace(/\/$/, ''));
 
 app.use(
   cors({
     origin: (origin, callback) => {
+      const normalizedOrigin = origin ? origin.replace(/\/$/, '') : '';
       if (
         !origin ||
-        allowedOrigins.includes(origin) ||
-        /^http:\/\/localhost:\d+$/.test(origin)
+        allowedOrigins.includes(normalizedOrigin) ||
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin)
       ) {
         return callback(null, true);
       }
-      return callback(null, true);
+      return callback(new Error('Not allowed by CORS'));
     },
     credentials: false,
   })
@@ -48,6 +56,7 @@ api.use('/intakes', intakesRoutes);
 api.use('/language-requirements', languageRequirementsRoutes);
 api.use('/scholarships', scholarshipsRoutes);
 api.use('/admin', adminRoutes);
+api.use('/chat', chatRoutes);
 
 app.use('/api', api);
 app.use('/', api);

@@ -13,8 +13,9 @@
 
 | Layer | Technology |
 |---|---|
-| **Frontend** | React 18, React Router v6 (`react-router-dom`), Tailwind CSS v3, Axios, Create React App (`react-scripts`) |
+| **Frontend** | React 18, React Router v6 (`react-router-dom`), Tailwind CSS v3, Lucide React, `react-markdown`, Axios, Create React App (`react-scripts`) |
 | **Backend** | Node.js (≥ 18, Node 20 recommended), Express.js (CommonJS `require` / `module.exports`) |
+| **AI Advisor** | `@google/genai` SDK (`gemini-4-hydrogen` with `thinkingLevel: "LOW"`), grounded in live Supabase catalog data |
 | **Database** | PostgreSQL hosted on Supabase (with Row Level Security & Auth trigger) |
 | **Authentication** | Supabase Auth (JWT access + refresh tokens via backend API) |
 | **Hosting** | Netlify (static frontend + Express wrapped with `serverless-http`) and/or Vercel (`vercel.json` experimental services) |
@@ -38,6 +39,7 @@ StudyGlobe_Capstone_Project/
 │   ├── middleware/
 │   │   └── auth.js                 # requireAuth and requireAdmin middleware
 │   ├── utils/
+│   │   ├── abroviaPrompt.js        # Abrovia AI advisor system prompt & live Supabase catalog loader
 │   │   ├── validate.js             # Input validation and Postgres error mapping helpers
 │   │   └── asyncHandler.js         # Async route wrapper forwarding errors to next(err)
 │   ├── routes/
@@ -49,6 +51,7 @@ StudyGlobe_Capstone_Project/
 │   │   ├── intakes.js              # GET /intakes/university/:id
 │   │   ├── languageRequirements.js # GET /language-requirements/university/:id
 │   │   ├── scholarships.js         # GET /scholarships, /scholarships/university/:id, POST /scholarships/assess
+│   │   ├── chat.js                 # POST /chat — Abrovia AI advisor powered by Gemini 4 Hydrogen
 │   │   └── admin.js                # Protected CRUD over the 6 whitelisted catalog tables
 │   ├── functions/
 │   │   └── api.js                  # Netlify Function wrapper (serverless-http)
@@ -69,6 +72,7 @@ StudyGlobe_Capstone_Project/
 │       ├── context/
 │       │   └── AuthContext.js      # Auth state provider & useAuth hook
 │       ├── components/
+│       │   ├── ChatWidget.js       # Global floating Abrovia AI Study Abroad Advisor widget
 │       │   ├── Navbar.js
 │       │   ├── ProtectedRoute.js
 │       │   └── UI.js               # Spinner, ErrorAlert, EmptyState, PageHeader, Badge, Card, FormField
@@ -114,7 +118,8 @@ StudyGlobe_Capstone_Project/
    SUPABASE_URL=https://your-project-id.supabase.co
    SUPABASE_SERVICE_KEY=your-supabase-service-role-key
    PORT=5000
-   CLIENT_URL=http://localhost:3000
+   FRONTEND_URL=http://localhost:3000
+   GEMINI_API_KEY=your_gemini_api_key_here
    ```
 3. Start the backend development server:
    ```bash
@@ -156,7 +161,8 @@ Admin privileges (`is_admin`) can **only** be granted via SQL in the Supabase SQ
 | `backend/.env` | `SUPABASE_URL` | Your Supabase Project URL |
 | `backend/.env` | `SUPABASE_SERVICE_KEY` | Supabase **`service_role`** secret key (never `anon`, never exposed to frontend) |
 | `backend/.env` | `PORT` | Optional local server port (default `5000`) |
-| `backend/.env` | `CLIENT_URL` | Optional additional allowed CORS origin |
+| `backend/.env` | `FRONTEND_URL` | Allowed CORS origin for your deployed/local frontend (e.g. `http://localhost:3000`) |
+| `backend/.env` | `GEMINI_API_KEY` | Google AI Studio / Gemini API key used by `POST /api/chat` (`gemini-4-hydrogen`) |
 | `frontend/.env` | `REACT_APP_API_URL` | Local dev: `http://localhost:5000/api`. **Leave unset in production** so requests fall back to `/api` |
 
 ---

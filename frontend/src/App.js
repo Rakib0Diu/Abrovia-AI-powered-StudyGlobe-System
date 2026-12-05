@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider } from './context/AuthContext';
 import Navbar from './components/Navbar';
+import ChatWidget from './components/ChatWidget';
 import ProtectedRoute from './components/ProtectedRoute';
 import { EmptyState } from './components/UI';
 
@@ -77,6 +78,7 @@ export default function App() {
                 © {new Date().getFullYear()} StudyGlobe — Abrovia: Your AI powered study companion
               </div>
             </footer>
+            <ChatWidget />
           </div>
         </AuthProvider>
       </ThemeProvider>
