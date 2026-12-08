@@ -112,43 +112,89 @@ router.post(
     }
 
     const authClient = createAuthClient();
-    const { data, error } = await authClient.auth.signInWithPassword({
-      email,
-      password,
-    });
+    let signInResult;
+    try {
+      signInResult = await authClient.auth.signInWithPassword({
+        email,
+        password,
+      });
+    } catch (authErr) {
+      console.error('[auth/login] Supabase signInWithPassword threw:', authErr?.message || authErr);
+      return res.status(502).json({ error: 'Authentication service unavailable' });
+    }
+
+    const { data, error } = signInResult;
 
     if (error || !data?.session || !data?.user) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    let { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', data.user.id)
-      .maybeSingle();
+    // Query profile with shared client; fall back to user-scoped JWT client if RLS/key config blocks it
+    let profile = null;
+    try {
+      const { data: fetchedProfile, error: profileError } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', data.user.id)
+        .maybeSingle();
 
-    if (profileError) {
-      throw profileError;
+      if (profileError) {
+        console.warn('[auth/login] Primary profile lookup failed, retrying with user token:', profileError.message);
+        const userClient = createAuthClient(data.session.access_token);
+        const { data: userProfile, error: userProfileError } = await userClient
+          .from('profiles')
+          .select('*')
+          .eq('id', data.user.id)
+          .maybeSingle();
+        if (userProfileError) {
+          console.error('[auth/login] User-scoped profile lookup failed:', userProfileError.message);
+        } else {
+          profile = userProfile;
+        }
+      } else {
+        profile = fetchedProfile;
+      }
+
+      if (!profile) {
+        const profilePayload = {
+          id: data.user.id,
+          email: data.user.email,
+          full_name: data.user.user_metadata?.full_name || '',
+        };
+        const { data: upsertedProfile, error: upsertError } = await supabase
+          .from('profiles')
+          .upsert(profilePayload, { onConflict: 'id' })
+          .select('*')
+          .single();
+
+        if (upsertError) {
+          console.warn('[auth/login] Primary profile upsert failed, retrying with user token:', upsertError.message);
+          const userClient = createAuthClient(data.session.access_token);
+          const { data: userUpserted, error: userUpsertError } = await userClient
+            .from('profiles')
+            .upsert(profilePayload, { onConflict: 'id' })
+            .select('*')
+            .single();
+          if (userUpsertError) {
+            console.error('[auth/login] User-scoped profile upsert failed:', userUpsertError.message);
+          } else {
+            profile = userUpserted;
+          }
+        } else {
+          profile = upsertedProfile;
+        }
+      }
+    } catch (profileErr) {
+      console.error('[auth/login] Unexpected profile lookup error:', profileErr?.message || profileErr);
     }
 
     if (!profile) {
-      const { data: upsertedProfile, error: upsertError } = await supabase
-        .from('profiles')
-        .upsert(
-          {
-            id: data.user.id,
-            email: data.user.email,
-            full_name: data.user.user_metadata?.full_name || '',
-          },
-          { onConflict: 'id' }
-        )
-        .select('*')
-        .single();
-
-      if (upsertError) {
-        throw upsertError;
-      }
-      profile = upsertedProfile;
+      profile = {
+        id: data.user.id,
+        email: data.user.email,
+        full_name: data.user.user_metadata?.full_name || '',
+        is_admin: false,
+      };
     }
 
     return res.status(200).json({

@@ -10,7 +10,8 @@ const {
 
 const router = express.Router();
 
-const MODEL_NAME = 'gemini-4-hydrogen';
+const PRIMARY_MODEL = (process.env.GEMINI_MODEL || '').trim() || 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const TRANSIENT_RETRY_DELAY_MS = 2000;
 
 function getGenAIClient() {
@@ -118,22 +119,42 @@ function isTransientError(err) {
   return ['ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT'].includes(code);
 }
 
-async function generateWithSingleTransientRetry(ai, requestPayload) {
+async function generateWithFallback(ai, requestPayload) {
   try {
-    return await ai.models.generateContent(requestPayload);
+    return await ai.models.generateContent({
+      ...requestPayload,
+      model: PRIMARY_MODEL,
+    });
   } catch (err) {
     const status = getErrorStatus(err);
-    // Fail fast on 429 quota/rate limits; allow at most 1 retry (~2s) only for transient 502/503/network errors
-    if (status === 429 || !isTransientError(err)) {
-      throw err;
+
+    // On 503 (model overloaded) or 429 (rate/quota limit), immediately fall back to gemini-3.5-flash-lite
+    if ((status === 503 || status === 429) && PRIMARY_MODEL !== FALLBACK_MODEL) {
+      console.warn(
+        `[chat] Primary model "${PRIMARY_MODEL}" returned ${status}; falling back to "${FALLBACK_MODEL}".`,
+        { message: err?.message }
+      );
+      return await ai.models.generateContent({
+        ...requestPayload,
+        model: FALLBACK_MODEL,
+      });
     }
 
-    console.warn('[chat] Transient upstream error; retrying once in 2s:', {
-      status,
-      message: err?.message,
-    });
-    await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
-    return await ai.models.generateContent(requestPayload);
+    // For other transient 502/network errors, allow 1 retry (~2s)
+    if (status !== 429 && isTransientError(err)) {
+      console.warn('[chat] Transient upstream error; retrying once in 2s:', {
+        status,
+        model: PRIMARY_MODEL,
+        message: err?.message,
+      });
+      await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+      return await ai.models.generateContent({
+        ...requestPayload,
+        model: PRIMARY_MODEL,
+      });
+    }
+
+    throw err;
   }
 }
 
@@ -183,8 +204,7 @@ router.post('/', async (req, res) => {
     const studentProfileSection = formatStudentProfileSection(studentMemory);
     const systemInstruction = buildAbroviaSystemInstruction(catalogResult, studentProfileSection);
 
-    const response = await generateWithSingleTransientRetry(ai, {
-      model: MODEL_NAME,
+    const response = await generateWithFallback(ai, {
       contents,
       config: {
         systemInstruction,
